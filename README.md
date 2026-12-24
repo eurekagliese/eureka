@@ -1,7 +1,10 @@
 # Eureka Theme
 
 Installation guide video 
-https://github.com/user-attachments/assets/56254941-2251-425f-833d-253872f9b4e7
+
+
+https://github.com/user-attachments/assets/c62cfb3d-337e-4954-87a1-19cfc38fb9ad
+
 
 ## Step 1: Install the required components
 
