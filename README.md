@@ -1,5 +1,8 @@
 # Eureka Theme
 
+Installation guide video 
+https://github.com/user-attachments/assets/56254941-2251-425f-833d-253872f9b4e7
+
 ## Step 1: Install the required components
 
 Download each component and install it by double-clicking the downloaded `.fb2k-component` file, or by selecting **File > Preferences > Components > Install...**. Restart foobar2000 after installing the components.
