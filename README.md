@@ -9,7 +9,7 @@ A modern, customizable theme for foobar2000 v2 built from self-contained [JSplit
 - [Playback Statistics](https://www.foobar2000.org/components/view/foo_playcount) - play counts, ratings, and `%last_played%`
 - [Better Tabs](https://github.com/HongYue1/foo_bettertabs) - tab container used by the layout
 - Optional: internet access for online metadata, lyrics, artist images, and theme assets
-- Optional: FFmpeg for the waveform seekbar (can be installed from the Control Panel)
+- Optional: FFmpeg for the waveform seekbar (can be installed from the Fluent Control Panel)
 
 ## Installation
 
