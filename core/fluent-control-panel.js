@@ -1,5 +1,5 @@
 'use strict';
-window.DefineScript('Fluent Control Panel', {author:'eurekagliese', version:'16.9', options:{grab_focus:false}});
+window.DefineScript('Fluent Control Panel', {author:'eurekagliese', version:'17.2', options:{grab_focus:false}});
 window.DrawMode = 1;
 
 /**
@@ -15,6 +15,7 @@ window.DrawMode = 1;
  * - Spectrum Analyzer: Worker-based FFT visualization with bar, stacked, and waveform modes,
  *   album-art accent color sync, falling peak markers, and a right-click configuration submenu.
  * - Last.fm: Authentication, scrobbling, love sync, writing tags and now-playing updates in one module.
+ * - ListenBrainz: Independent scrobbling with user token, threshold, skip rules and offline cache.
  * - Authentication Wizard: Guided setup for API key, secret, token, browser authorization, and session creation.
  * - Adaptive Layout: Automatically positions buttons based on panel width.
  * - Visuals: Asynchronous album-art loading with blurred backgrounds and overlays.
@@ -31,6 +32,12 @@ window.DrawMode = 1;
  * - Playlist Generation: Create playlists using ratings, moods, recently added tracks, and custom queries.
  *
  * Changelog:
+ * 17.2
+ * - Change: Theme Assets moved to Artist Profile; hidden waveform and spectrum work now pauses, and font dialogs are attached to the panel.
+ * 17.1
+ * - Fix: the tooltip is dismissed when the panel unloads.
+ * 17.0
+ * - Feature: added a Download Theme Assets menu item and a one-time prompt to install the country flags and kanji reading table into the profile.
  * 16.9
  * - Fix: dark album-art accent colors are brightened so the accent stays visible.
  * 16.8
@@ -966,7 +973,7 @@ FontSetting.prototype.get = function () {
  */
 FontSetting.prototype.pick = function () {
     try {
-        const f = utils.FontPicker(this.get());
+        const f = utils.FontPicker(this.get(), window.ID);
         if (f) {
             this.value = (f.Name || 'Segoe UI') + '|' + (f.Size || 12) + '|' + (f.Style || 0);
             this._gdi = null;
@@ -1485,12 +1492,12 @@ function isWaveformActive() {
 
 // --- Timers ---
 function startTimer() {
-    // Only start timer if waveform is enabled and playback is active
-    if (!enabled || !fb.IsPlaying || fb.IsPaused) return;
+    // Only start timer if waveform is enabled, visible and playback is active
+    if (!enabled || !fb.IsPlaying || fb.IsPaused || !window.IsVisible) return;
     if (!refreshTimer) {
         refreshTimer = window.SetInterval(() => {
             // Check state inside callback to avoid stale closures
-            if (enabled && fb.IsPlaying && !fb.IsPaused) {
+            if (window.IsVisible && enabled && fb.IsPlaying && !fb.IsPaused) {
                 // Band-scoped repaint (7.9): cursor movement no longer redraws
                 // the whole panel (blur bg + album art + text/buttons ~33x/s).
                 if (region.w > 0 && region.h > 0) window.RepaintRect(region.x, region.y, region.w, region.h);
@@ -3683,7 +3690,7 @@ function startSpectrumWorker() {
             }
         };
         g_spectrumWorker = worker;
-        g_spectrumPlaying = fb.IsPlaying;
+        g_spectrumPlaying = fb.IsPlaying && !fb.IsPaused && window.IsVisible;
         worker.postMessage({ type: 'bands', count: spectrumBandCountFor(layoutZones.spectrum ? layoutZones.spectrum.w : 0) });
     } catch (e) {
         g_spectrumWorkerFailed = true;
@@ -3699,6 +3706,7 @@ function postSpectrumState() {
 }
 
 function setSpectrumPlaying(playing) {
+    playing = !!playing && window.IsVisible;
     if (playing === g_spectrumPlaying) return;
     g_spectrumPlaying = playing;
     postSpectrumState();
@@ -8962,6 +8970,9 @@ function drawInfoPill(gr, text, font, x, y, w, h, align, vcenter) {
  */
 function on_visibility_changed(is_visible) {
     AirWaveform.onVisibilityChanged(is_visible);
+    if (properties.spectrum_enabled.enabled) {
+        setSpectrumPlaying(fb.IsPlaying && !fb.IsPaused && is_visible);
+    }
     window.Repaint();
 }
 
@@ -12289,6 +12300,7 @@ function on_script_unload() {
     g_nextItalicKey = '';
     rating.font = null;
     try { loveToggleChannel.close(); } catch (e) {}
+    try { tooltip.Deactivate(); } catch (e) {}
 }
 
 // ============================================================================
@@ -12487,4 +12499,3 @@ const _origButtonsPaint = buttons.paint;
 };
 
 fb.OnVolumeChange = on_volume_change;
-

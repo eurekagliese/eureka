@@ -1,5 +1,5 @@
 'use strict';
-window.DefineScript('Lyric Art and Chords', {author: 'eurekagliese', version: '8.6'});
+window.DefineScript('Lyric Art and Chords', {author: 'eurekagliese', version: '8.8'});
 
 /**
  * Lyric Art and Chords for foobar2000 (Spider Monkey Panel / JSplitter)
@@ -26,6 +26,10 @@ window.DefineScript('Lyric Art and Chords', {author: 'eurekagliese', version: '8
  * - Displays BPM, key, and source information
  * 
   * Changelog:
+  * 8.8
+  * - Change: theme assets are now installed from Artist Profile, and font pickers attach to the panel.
+  * 8.7
+  * - Change: theme assets installed from Artist Profile take effect immediately, including romaji lines and country flags.
   * 8.6
   * - Change: header format settings now accept real line breaks in a multi-line editor.
   * - Change: timers, scrolling animation and batch work now pause while the panel is hidden and resume when it is shown.
@@ -2076,6 +2080,24 @@ const ROMAJI_VOWELS = new Set(['a', 'i', 'u', 'e', 'o']);
 const KANJI_TABLE_PATH = fb.ProfilePath + 'assets\\KanjiRomaji.json';
 let _kanjiRomajiMap = null;
 let _kanjiRomajiLoaded = false;
+
+// Theme assets installed from Artist Profile: forget the loaded table so the
+// next lookup reads the newly installed KanjiRomaji.json without reopening the panel.
+let themeAssetsChannel = null;
+if (typeof BroadcastChannel !== 'undefined') {
+    try {
+        themeAssetsChannel = new BroadcastChannel('jsplitter-theme-assets');
+        themeAssetsChannel.onmessage = function (event) {
+            const msg = event.data;
+            if (!msg || msg.type !== 'assets-updated') return;
+            _kanjiRomajiMap = null;
+            _kanjiRomajiLoaded = false;
+            state.romajiCache = {};
+            state.lyrics.forEach(function(line) { line.romaji = undefined; });
+            applyRomajiToLyrics();
+        };
+    } catch (e) { themeAssetsChannel = null; }
+}
 
 /**
  * Returns the kanji reading table, loading it on first use.
@@ -5169,14 +5191,14 @@ function on_mouse_rbtn_up(x, y) {
             fetchAlbumArt();
         }
     } else if (ret === 400) {
-        const pickedFont = utils.FontPicker(state.fontHeader);
+        const pickedFont = utils.FontPicker(state.fontHeader, window.ID);
         if (pickedFont) {
             setConfig('headerFontFamily', pickedFont.Name);
             setConfig('headerFontSize', pickedFont.Size);
             updateLayout();
         }
     } else if (ret === 401) {
-        const pickedFont = utils.FontPicker(state.fontHeader);
+        const pickedFont = utils.FontPicker(state.fontHeader, window.ID);
         if (pickedFont) {
             setConfig('headerLine1Font', pickedFont.Name + ', ' + pickedFont.Size);
             // refreshFonts() also caches fontHeaderLine1 and the matching line height -
@@ -5185,7 +5207,7 @@ function on_mouse_rbtn_up(x, y) {
             updateLayout();
         }
     } else if (ret === 410) {
-        const pickedFont = utils.FontPicker(state.fontHeader);
+        const pickedFont = utils.FontPicker(state.fontHeader, window.ID);
         if (pickedFont) {
             setConfig('headerLine2Font', pickedFont.Name + ', ' + pickedFont.Size);
             refreshFonts(true);
@@ -5275,7 +5297,7 @@ function on_mouse_rbtn_up(x, y) {
             setStatusMessage(CONFIG.autoSearchSkipQuery ? 'Skip query set: ' + CONFIG.autoSearchSkipQuery : 'Skip query cleared', 2000);
         }
     } else if (ret === 59) {
-        const pickedFont = utils.FontPicker(state.fontMain);
+        const pickedFont = utils.FontPicker(state.fontMain, window.ID);
         if (pickedFont && pickedFont !== state.fontMain) {
             setConfig('fontFamily', pickedFont.Name);
             setConfig('fontSize', pickedFont.Size);
@@ -5668,6 +5690,7 @@ function on_script_unload() {
     state.chordData = null;
     _kanjiRomajiMap = null;
     _kanjiRomajiLoaded = false;
+    if (themeAssetsChannel) { try { themeAssetsChannel.close(); } catch (e) {} themeAssetsChannel = null; }
     Object.keys(_needsAutodetect).forEach(function(k) { delete _needsAutodetect[k]; });
     disposeMeasureImage();
     clearDirListingCache();

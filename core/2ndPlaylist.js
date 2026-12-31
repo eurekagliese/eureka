@@ -1,43 +1,39 @@
 'use strict';
-window.DefineScript('2nd Playlist', { author: 'eurekagliese', version: '22.1', features: { drag_n_drop: true } });
+window.DefineScript('2nd Playlist', { author: 'eurekagliese', version: '22.4', features: { drag_n_drop: true } });
 
 /**
  * 2nd Playlist View for foobar2000 (Spider Monkey Panel / JSplitter)
  * 
  * Features:
- * - Grid View: album-art tiles that expand into full-width cards with hover zoom and a now-playing badge
- * - Album Blur: each group's cover blurred behind its header and its tracks
- * - Per-group artwork: Square, Circle or Rounded, from Front, Back, Disc, Icon or Artist art
- * - ★ Artist Top Tracks (Last.fm/Deezer) badges sourced from the shared artist-profile index
- * - Four group-header layouts: 2x2 Grid, 3-Row List, 3x2 Detailed and Single Line
- * - Each header layout has its own formats for Artist, Title, Date and Duration
- * - Spotify View: Off, 1 Row, 2 Rows or 3 Rows, with artwork that scales to the row
- * - Blurred background art with a selectable source image
- * - Panel background can optionally follow the top group's artwork
- * - Live spectrum visualizer for the playing track
- * - A playback progress wipe that fills the currently playing row
- * - Now-playing highlight styles, "Go to Playing" auto-scroll and the queue index
- * - Selection styles including a Spotify-style left accent bar, plus marquee select
- * - Star ratings and Love (mood) synced live through the Playback Statistics database
- * - Dark / Light theme, System-aware, persisted automatically
- * - Mirror mode follows foobar2000; Independent mode keeps its own copy of the tracks
- * - Full native Edit menu support while the panel is focused
- * - Drag & Drop, internal and from Windows Explorer
- * - Playlist switcher overlay with search, rename, add, sort and delete
- * - Independent Undo / Redo, and Playlist Locking to freeze a playlist
- * - Playlist tools: remove duplicates, remove dead tracks, generate from rated or ★ tracks
- * - Search in Find Mode (highlighting) or Filter Mode (narrowing), plus quick type search
- * - Reorderable custom columns with their own TitleFormat and relative dates
- * - Smooth momentum scrolling in the track list and the switcher
- * - Full keyboard navigation, quick playlist cycling and Ctrl+C/X/V
- * - Adjustable header height: Full 45px, Compact 30px, Small 24px or Custom 24-60px
- * - Full-color emoji in playlist names and track titles
- * - Batch album-art scanning with progress, counters and a stop button
- * - Flow Mode: album art as the row background, with its own opacity
- * - Album art loads lazily and viewport-first, with a progress bar during rebuilds
- * - Album art cache: clear the memory cache or scan art for selected tracks
+ * - Playlist views: grid, list, and Spotify-style, with configurable layouts, album art, backgrounds, hover zoom, and now-playing badges
+ * - Group-track Blur: each group's cover blurred behind its header and its tracks.
+ * - Customizable group-header layouts: 2×2 grid, 3-row list, 3×2 detailed, and single-line
+ * - ★ Artist top-track badges using the shared Last.fm/Deezer index from the Artist Profile panel
+ * - Now-playing highlights, progress indicators, queue positions, and auto-scroll
+ * - Live spectrum visualizer
+ * - Playback progress wipe that fills the currently playing row
+ * - Star ratings and Love synced with Playback Statistics
+ * - Dark, light, and system themes; adjustable header height
+ * - Mirror or independent playlist modes
+ * - Playlist switcher with search and management tools, plus undo/redo and playlist locking
+ * - Playlist tools to remove duplicate or dead tracks, or create playlists from rated and ★-marked tracks
+ * - Find, filter, and quick-type search
+ * - Reorderable custom columns with TitleFormat and relative dates
+ * - Drag and drop, native Edit menu, keyboard navigation, and Ctrl+C/X/V shortcuts
+ * - Momentum scrolling and customizable selection styles
+ * - Emoji support in playlist names and track titles
+ * - Flow Mode: album-art backgrounds with adjustable opacity
+ * - Lazy album-art loading, batch scanning, progress indicators, and cache tools
  * 
  * Changelog:
+ * 22.4
+ * - Change: theme assets are now installed from Artist Profile.
+ * - Fix: paused spectrum badges clear after being hidden, and font and confirmation dialogs attach to the panel.
+ * 22.3
+ * - Fix: the panel no longer fails to load without BroadcastChannel, and the tooltip is dismissed on unload.
+ * - Chore: condensed the feature overview.
+ * 22.2
+ * - Change: theme assets installed from Artist Profile take effect immediately without reloading the panel.
  * 22.1
  * - Fix: the Grid / List view button now turns Spotify View off and resets Row Layout to Single-Line when Spotify View is on.
  * 22.0
@@ -1205,8 +1201,11 @@ const lengthTF = fb.TitleFormat('%length%');
 // a fast-path display update (immediate ri.loved flip + repaint) before the
 // async on_metadb_changed rebuild settles. The receiver only updates display
 // state — no tag writes, no API calls, no toggleLove().
-const loveToggleChannel = new BroadcastChannel('jsplitter-love-toggle');
-loveToggleChannel.onmessage = (event) => {
+let loveToggleChannel = null;
+if (typeof BroadcastChannel !== 'undefined') {
+    try { loveToggleChannel = new BroadcastChannel('jsplitter-love-toggle'); } catch (e) { loveToggleChannel = null; }
+}
+if (loveToggleChannel) loveToggleChannel.onmessage = (event) => {
     const msg = event.data;
     if (!msg || msg.type !== 'sync-love') return;
     for (let i = 0; i < rowItems.length; i++) {
@@ -1225,6 +1224,20 @@ loveToggleChannel.onmessage = (event) => {
         }
     }
 };
+// Theme assets installed from Artist Profile: drop cached flag misses so
+// country flags appear without reopening the panel.
+let themeAssetsChannel = null;
+if (typeof BroadcastChannel !== 'undefined') {
+    try {
+        themeAssetsChannel = new BroadcastChannel('jsplitter-theme-assets');
+        themeAssetsChannel.onmessage = (event) => {
+            const msg = event.data;
+            if (!msg || msg.type !== 'assets-updated') return;
+            flagCache.clear();
+            window.Repaint();
+        };
+    } catch (e) { themeAssetsChannel = null; }
+}
 let indexTFStr = window.GetProperty(PROP.COLUMN_INDEX_FORMAT, '%list_index%.');
 let indexTF = null;
 let customTFStr = window.GetProperty(PROP.COLUMN_CUSTOM_FORMAT, '[%bitrate% kbps]');
@@ -8228,7 +8241,7 @@ function handleSyncConflict(playlistIndex) {
         "• NO: Overwrite foobar2000 from Independent View.\n" +
         "• CANCEL: Disable Two-Way Synchronization.";
 
-    const ret = utils.MessageBox(msg, "Sync Conflict Resolution", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+    const ret = utils.MessageBox(msg, "Sync Conflict Resolution", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1, "", window.ID);
 
     if (ret === 6) { // YES
         ignoreSyncCallbacks = true;
@@ -8654,8 +8667,8 @@ function on_playback_new_track(metadb) {
     updateBlurredBackground(metadb);
     refreshPlayingAccent(metadb);
 
-    // Start spectrum animation if enabled (on_visibility_changed restarts it if hidden)
-    if (showSpectrum && !spectrumTimer && window.IsVisible) {
+    // Start spectrum animation if enabled, visible and not paused (on_visibility_changed restarts it if hidden)
+    if (showSpectrum && !spectrumTimer && window.IsVisible && !fb.IsPaused) {
         spectrumTimer = window.SetInterval(on_timer, 50);
     }
     if (showPlayingProgress && !playProgressTimer && window.IsVisible) {
@@ -8724,10 +8737,10 @@ function on_playback_pause() {
     if (spectrumTimer) {
         window.ClearInterval(spectrumTimer);
         spectrumTimer = null;
-        spectrumBars = [0, 0, 0, 0];
-    } else if (showSpectrum && playingTrackHandle && window.IsVisible) {
+    }
+    spectrumBars = [0, 0, 0, 0];
+    if (showSpectrum && playingTrackHandle && !fb.IsPaused && window.IsVisible) {
         spectrumTimer = window.SetInterval(on_timer, 50);
-        spectrumBars = [0, 0, 0, 0];
     }
     window.Repaint();
 }
@@ -9151,7 +9164,7 @@ function handleSwitcherClick(x, y) {
             const confirm = utils.MessageBox(
                 "Are you sure you want to delete the playlist '" +
                 plman.GetPlaylistName(pIdx) + "'?",
-                "Delete Playlist", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                "Delete Playlist", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1, "", window.ID);
             if (confirm === 6) {
                 plman.RemovePlaylistSwitch(pIdx);
                 // Clear switcher cache after playlist deletion
@@ -12833,7 +12846,7 @@ function editRowLayoutConfig(mode) {
  */
 function resetRowLayoutConfig() {
     const confirm = utils.MessageBox(
-        'Reset all row layout formats to defaults?', 'Row Layout', 4, 32);
+        'Reset all row layout formats to defaults?', 'Row Layout', 4, 32, MessageBoxDefaultButton.Button1, "", window.ID);
     if (confirm !== 6) return;
     rowLayoutCustom = parseRowLayoutCustom('');
     window.SetProperty(PROP.VIEW_ROW_LAYOUT_CUSTOM, '');
@@ -14267,7 +14280,7 @@ const menuActions = {
     5400: () => {
         try {
             const curFontObj = parseFontFromString(getFontString(PROP.FONT_MAIN, 'Segoe UI|14|0'), null);
-            const f = utils.FontPicker(curFontObj);
+            const f = utils.FontPicker(curFontObj, window.ID);
             if (f && f.Name && f.Size > 0) {
                 const fontStr = f.Name + '|' + f.Size + '|' + f.Style;
                 window.SetProperty(PROP.FONT_MAIN, fontStr);
@@ -14278,7 +14291,7 @@ const menuActions = {
     5401: () => {
         try {
             const curFontObj = parseFontFromString(getFontString(PROP.FONT_INDEX, 'Segoe UI|14|0'), null);
-            const f = utils.FontPicker(curFontObj);
+            const f = utils.FontPicker(curFontObj, window.ID);
             if (f && f.Name && f.Size > 0) {
                 const fontStr = f.Name + '|' + f.Size + '|' + f.Style;
                 window.SetProperty(PROP.FONT_INDEX, fontStr);
@@ -14289,7 +14302,7 @@ const menuActions = {
     5402: () => {
         try {
             const curFontObj = parseFontFromString(getFontString(PROP.FONT_HEADER, 'Segoe UI|14|0'), null);
-            const f = utils.FontPicker(curFontObj);
+            const f = utils.FontPicker(curFontObj, window.ID);
             if (f && f.Name && f.Size > 0) {
                 const fontStr = f.Name + '|' + f.Size + '|' + f.Style;
                 window.SetProperty(PROP.FONT_HEADER, fontStr);
@@ -14300,7 +14313,7 @@ const menuActions = {
     5403: () => {
         try {
             const curFontObj = parseFontFromString(getFontString(PROP.FONT_SMALL, 'Segoe UI|12|0'), null);
-            const f = utils.FontPicker(curFontObj);
+            const f = utils.FontPicker(curFontObj, window.ID);
             if (f && f.Name && f.Size > 0) {
                 const fontStr = f.Name + '|' + f.Size + '|' + f.Style;
                 window.SetProperty(PROP.FONT_SMALL, fontStr);
@@ -14312,7 +14325,7 @@ const menuActions = {
         showSpectrum = !showSpectrum;
         window.SetProperty(PROP.VIEW_SHOW_SPECTRUM, showSpectrum);
         if (showSpectrum) {
-            if (playingTrackHandle && !spectrumTimer && window.IsVisible) {
+            if (playingTrackHandle && !spectrumTimer && window.IsVisible && !fb.IsPaused) {
                 spectrumTimer = window.SetInterval(on_timer, 50);
             }
         } else {
@@ -14784,7 +14797,7 @@ const menuActions = {
     // Cache management
     [MENU.CLEAR_DISK_CACHE]: () => {
         const confirm = utils.MessageBox("Are you sure you want to clear the disk thumbnail cache?\nThis will delete all cached album art images.",
-            "Clear Cache", 4, 32);
+            "Clear Cache", 4, 32, MessageBoxDefaultButton.Button1, "", window.ID);
         if (confirm === 6) {
             // Clear all subdirectories (000-999)
             for (let i = 0; i < 1000; i++) {
@@ -14964,7 +14977,7 @@ const menuActions = {
         const confirm = utils.MessageBox(
             "Are you sure you want to delete the playlist '" +
             plman.GetPlaylistName(trackedIdx) + "'?",
-            "Delete Playlist", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            "Delete Playlist", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1, "", window.ID);
         if (confirm === 6) {
             plman.RemovePlaylistSwitch(trackedIdx);
             switcherTextCache.clear();
@@ -15086,6 +15099,8 @@ function on_script_unload() {
     bgImg = null;
     gridFadeImg = null;
     try { loveToggleChannel.close(); } catch (e) {}
+    if (themeAssetsChannel) { try { themeAssetsChannel.close(); } catch (e) {} themeAssetsChannel = null; }
+    window.Tooltip.Deactivate();
 }
 
 

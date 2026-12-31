@@ -1,39 +1,38 @@
 'use strict';
-window.DefineScript('Artist Profile', { author: 'eurekagliese', version: '31.9' });
+window.DefineScript('Artist Profile', { author: 'eurekagliese', version: '32.3' });
 
 /** 
  * Artist Profile for foobar2000 (Spider Monkey Panel / JSplitter)
  * Features:
- * - Artist gallery combining Apple Music, Deezer and Last.fm images in one slideshow
- * - Apple Music artist portrait as the primary gallery image, with automatic fallback to Deezer, Last.fm or local art
- * - Filmstrip: a clickable thumbnail strip in six positions — Top, Bottom, Left, Right, Overlay or Off
- * - Circular or square filmstrip thumbnails with hover zoom, crop-to-fill and auto-scroll
- * - Five image scaling modes, including Fit + Blurred Letterbox with a blurred halo behind the art
- * - Automatic gallery cycling with a configurable slideshow duration
- * - Set any gallery image as the artist's default, or blacklist the ones you don't want
- * - Blacklisting targets the image on screen, clears it from the cache, and can be undone (Ctrl+Z)
- * - Top Tracks with library detection, so tracks you own get Play and Add-to-Queue buttons
- * - Top Tracks layouts: Unified/Merged, Vertical Stack or Horizontal Split, limit 1-20
- * - One click on a top track searches YouTube for it
- * - Top Albums: up to 5 with Last.fm artwork, placed below, left or right of Top Tracks
- * - Click an album cover or its name to search the library for that album, scoped to its artist
- * - Biography from Deezer and Last.fm shown together, with selectable text and keyboard shortcuts
- * - Interactive genre tags: click one to build a foobar2000 autoplaylist and switch to it
- * - Similar artists from both sources; click one to jump straight to that artist
- * - Automatic scraping for a playlist or selection, or a batch scan of every unique artist
- * - Auto-scrape keeps the panel blank, shows full-task progress and offers a Stop button
- * - Top Tracks feed a shared index that gives 2nd Playlist its ★ badges
- * - Country flag resolved from metadata or the biography; click it to override the code
- * - Click the artist name to search the media library for that artist
- * - Multi-artist support with a dropdown selector and loading indicator
- * - Persistent artist redirects for misspelled or variant names
- * - Configurable text and header alignment: Left, Center or Right
- * - Dark, Light and System themes
- * - Smooth momentum scrolling with a responsive layout and auto-hiding controls
- * - Aggressive local caching for images and metadata, parsed in a background Worker
- * - Double-click shortcuts to the browser and the picture viewer
+ * - Artist images from Apple Music, Deezer, AudioDB, Fanart.tv, Last.fm, and local sources
+ * - Biographies, genres, and similar artists metadata from Deezer, Wikipedia, and Last.fm
+ * - Top tracks and albums with library awareness, playback actions, and shared top-track ★ badges for the 2ndPlaylist panel.
+ * - Automatic gallery cycling with a configurable slideshow duration and set a default image or blacklist images
+ * - Clickable filmstrip with flexible positioning and thumbnail styles
+ * - Customizable fonts and layouts
+ * - Artist Country flags from metadata
+ * - Gallery with image-scaling modes
+ * - Top tracks with library detection, play, add-to-queue, and YouTube search
+ * - Top-track layouts: unified/merged, vertical stack, or horizontal split
+ * - Top albums with Deezer or Last.fm artwork; click to find an album in your library
+ * - Write genre tags to tracks 
+ * - Click genres to create autoplaylists; click artists to switch profiles
+ * - Create an artist sampler or a playlist of unique artists from a playlist or library
+ * - Multi-artist support and persistent artist redirects
+ * - Dark, light, and system themes with configurable alignment
+ * - Local caching and background metadata parsing
  * 
  * Changelog:
+ * 32.3
+ * - Fix: Download Theme Assets no longer fails with an assets folder creation error.
+ * 32.2
+ * - Feature: Download Theme Assets is now available from the System menu, installing the kanji table and country flags without PowerShell.
+ * - Fix: hidden biography auto-scroll, gallery slideshow and flag refreshes now pause and resume when the panel is shown again.
+ * - Fix: font and confirmation dialogs now open attached to the panel.
+ * 32.1
+ * - Fix: the tooltip is dismissed when the panel unloads.
+ * 32.0
+ * - Change: theme assets installed from Artist Profile take effect immediately without reloading the panel.
  * 31.9
  * - Feature: the hover text on the artist name, genre tags, top albums and similar artists can use the album-art accent color, with a new toggle under UI.
  * 31.8
@@ -1694,6 +1693,275 @@ const REDIRECTS_PATH = CACHE_DIR + 'artist_redirects.json';
 let artistRedirects = {};
 let flagExistenceCache = new Map(); // Performance: Cache disk check results for flags
 
+// --- Theme assets (country flags + kanji reading table) ---
+// The archive published with each release contains a top-level assets/ folder, so
+// extracting it into the profile maps straight onto the paths the panels read.
+const ASSETS_URL = 'https://github.com/eurekagliese/eureka/releases/download/theme/assets.zip';
+const ASSETS_DIR = fb.ProfilePath + 'assets';
+const ASSETS_KANJI_FILE = ASSETS_DIR + '\\KanjiRomaji.json';
+const ASSETS_FLAG_FILE = ASSETS_DIR + '\\flags\\us.png';
+const ASSETS_CACHE_DIR = fb.ProfilePath + 'cache';
+const ASSETS_ZIP_PATH = ASSETS_CACHE_DIR + '\\assets.zip';
+const ASSETS_STAGE_DIR = ASSETS_CACHE_DIR + 'assets-staging';
+const ASSETS_DOWNLOAD_TIMEOUT_MS = 120000;
+
+let assetsPrompted = false;
+let assetsPromptPending = false;
+let assetsBusy = false;
+let assetsDownloadTask = null;
+let assetsExtractTask = null;
+let assetsArchive = null;
+let assetsRunToken = 0;
+let themeAssetsRefreshPending = false;
+
+// Broadcast so already-loaded panels drop negative flag caches and reload the kanji
+// table without being reopened. The local panel calls applyThemeAssetsUpdate_()
+// directly as well, because a channel does not deliver its own message back.
+let themeAssetsChannel = null;
+if (typeof BroadcastChannel !== 'undefined') {
+    try {
+        themeAssetsChannel = new BroadcastChannel('jsplitter-theme-assets');
+        themeAssetsChannel.onmessage = (event) => {
+            const msg = event.data;
+            if (!msg || msg.type !== 'assets-updated') return;
+            applyThemeAssetsUpdate_();
+        };
+    } catch (e) { themeAssetsChannel = null; }
+}
+
+/**
+ * Picks up freshly installed theme assets in this panel: drops cached flag misses
+ * and refreshes the current flag, or defers that refresh until the panel is shown.
+ * @returns {void}
+ */
+function applyThemeAssetsUpdate_() {
+    flagExistenceCache.clear();
+    if (!window.IsVisible) {
+        themeAssetsRefreshPending = true;
+        return;
+    }
+    themeAssetsRefreshPending = false;
+    try { updateFlag(followSelection ? fb.GetFocusItem() : fb.GetNowPlaying()); } catch (e) {}
+    window.Repaint();
+}
+
+/**
+ * True when the given path is an existing file.
+ * @param {string} path Absolute file path
+ * @returns {boolean} True when the file exists
+ */
+function assetFileExists_(path) {
+    try { if (utils.IsFile(path)) return true; } catch (e) { /* fall through */ }
+    try { return !!utils.FileExists(path); } catch (e) { return false; }
+}
+
+/**
+ * True when the theme assets appear to be installed.
+ * @returns {boolean} True when both representative asset files exist
+ */
+function assetsInstalled_() {
+    return assetFileExists_(ASSETS_KANJI_FILE) && assetFileExists_(ASSETS_FLAG_FILE);
+}
+
+/**
+ * True when this JSplitter build exposes the download and ZIP APIs the installer needs.
+ * @returns {boolean} True when assets can be installed
+ */
+function themeAssetsSupported_() {
+    return typeof http !== 'undefined' && typeof http.DownloadAsync === 'function' &&
+        typeof zip !== 'undefined' && typeof zip.Open === 'function';
+}
+
+/**
+ * Removes a file or folder without throwing when it is already gone.
+ * @param {string} path Absolute path to remove
+ * @returns {void}
+ */
+function removePathQuietly_(path) {
+    try {
+        if (utils.FileExists(path) || utils.IsDirectory(path)) utils.RemovePath(path);
+    } catch (e) { /* ignore */ }
+}
+
+/**
+ * Closes the currently open assets archive, if any.
+ * @returns {void}
+ */
+function closeAssetsArchive_() {
+    if (!assetsArchive) return;
+    try { assetsArchive.Close(); } catch (e) { /* already closed */ }
+    assetsArchive = null;
+}
+
+/**
+ * Releases the open archive and removes the temporary download and staging paths.
+ * @returns {void}
+ */
+function cleanupAssetsTemp_() {
+    closeAssetsArchive_();
+    removePathQuietly_(ASSETS_STAGE_DIR);
+    removePathQuietly_(ASSETS_ZIP_PATH);
+}
+
+/**
+ * Tells other panels that the theme assets were installed.
+ * @returns {void}
+ */
+function broadcastAssetsUpdated_() {
+    if (!themeAssetsChannel) return;
+    try { themeAssetsChannel.postMessage({ type: 'assets-updated' }); } catch (e) { /* channel closed */ }
+}
+
+/**
+ * Starts the download of the assets archive. Extraction follows from the download
+ * Promise using the native ZIP API.
+ * @returns {void}
+ */
+function startAssetsDownload_() {
+    if (assetsBusy) return;
+    if (!themeAssetsSupported_()) {
+        fb.ShowPopupMessage('Theme assets cannot be installed because this JSplitter version does not support the required download and extraction APIs.', 'Theme Assets');
+        return;
+    }
+    assetsBusy = true;
+    try { if (!utils.IsDirectory(ASSETS_CACHE_DIR)) utils.CreateFolder(ASSETS_CACHE_DIR); } catch (e) { /* DownloadAsync will report it */ }
+
+    let task = null;
+    try {
+        task = http.DownloadAsync(ASSETS_URL, ASSETS_ZIP_PATH, { Timeout: ASSETS_DOWNLOAD_TIMEOUT_MS });
+    } catch (e) {
+        assetsBusy = false;
+        fb.ShowPopupMessage('Theme assets could not be downloaded.\n\n' + (e && e.message ? e.message : String(e)), 'Theme Assets');
+        return;
+    }
+    assetsDownloadTask = task;
+    const token = assetsRunToken;
+    task.Result.then(function () {
+        assetsDownloadTask = null;
+        if (token !== assetsRunToken) { removePathQuietly_(ASSETS_ZIP_PATH); return; }
+        startAssetsExtract_(token);
+    }, function (err) {
+        assetsDownloadTask = null;
+        if (token !== assetsRunToken) { removePathQuietly_(ASSETS_ZIP_PATH); return; }
+        assetsBusy = false;
+        cleanupAssetsTemp_();
+        fb.ShowPopupMessage('Theme assets could not be downloaded.\n\n' + (err && err.message ? err.message : String(err)), 'Theme Assets');
+    });
+}
+
+/**
+ * Extracts the downloaded archive into a staging folder, validates it and overlays
+ * assets/ onto the profile. The archive and staging folder are removed in all cases,
+ * so a failed extraction leaves the installed assets untouched.
+ * @param {number} token Run token that invalidates the job after unload
+ * @returns {void}
+ */
+function startAssetsExtract_(token) {
+    let archive = null;
+    try {
+        removePathQuietly_(ASSETS_STAGE_DIR);
+        if (!utils.IsDirectory(ASSETS_CACHE_DIR)) utils.CreateFolder(ASSETS_CACHE_DIR);
+        utils.CreateFolder(ASSETS_STAGE_DIR);
+        if (!utils.IsDirectory(ASSETS_STAGE_DIR)) throw new Error('The staging folder could not be created.');
+        archive = zip.Open(ASSETS_ZIP_PATH);
+        assetsArchive = archive;
+        const kanji = archive.GetEntry('assets/KanjiRomaji.json');
+        const flag = archive.GetEntry('assets/flags/us.png');
+        if (!kanji || kanji.IsDirectory || !flag || flag.IsDirectory) {
+            throw new Error('The archive does not contain assets/KanjiRomaji.json and assets/flags/us.png.');
+        }
+        const task = archive.ExtractAsync(ASSETS_STAGE_DIR, 'assets/', { Overwrite: true });
+        assetsExtractTask = task;
+        task.Result.then(function () {
+            assetsExtractTask = null;
+            if (token !== assetsRunToken) { cleanupAssetsTemp_(); return; }
+            try {
+                const staged = ASSETS_STAGE_DIR + '\\assets';
+                if (!assetFileExists_(staged + '\\KanjiRomaji.json') || !assetFileExists_(staged + '\\flags\\us.png')) {
+                    throw new Error('The archive does not contain the expected theme asset files.');
+                }
+                if (!utils.IsDirectory(ASSETS_DIR)) utils.CreateFolder(ASSETS_DIR);
+                if (!utils.IsDirectory(ASSETS_DIR)) {
+                    throw new Error('The assets folder could not be created.');
+                }
+                if (!utils.CopyFolder(staged, ASSETS_DIR, true, true) || !assetsInstalled_()) {
+                    throw new Error('The theme assets could not be copied into the profile.');
+                }
+                cleanupAssetsTemp_();
+                assetsBusy = false;
+                broadcastAssetsUpdated_();
+                applyThemeAssetsUpdate_();
+                fb.ShowPopupMessage('Theme assets were installed to:\n' + ASSETS_DIR +
+                    '\n\nCountry flags and the kanji reading table are now available.', 'Theme Assets');
+            } catch (e) {
+                cleanupAssetsTemp_();
+                assetsBusy = false;
+                fb.ShowPopupMessage('Theme assets could not be installed.\n\n' + (e && e.message ? e.message : String(e)), 'Theme Assets');
+            }
+        }, function (err) {
+            assetsExtractTask = null;
+            const cancelled = token !== assetsRunToken || (err && err.name === 'AbortError');
+            cleanupAssetsTemp_();
+            assetsBusy = false;
+            if (cancelled) return;
+            fb.ShowPopupMessage('Theme assets could not be installed.\n\n' + (err && err.message ? err.message : String(err)), 'Theme Assets');
+        });
+    } catch (e) {
+        cleanupAssetsTemp_();
+        assetsBusy = false;
+        if (token !== assetsRunToken) return;
+        fb.ShowPopupMessage('Theme assets could not be installed.\n\n' + (e && e.message ? e.message : String(e)), 'Theme Assets');
+    }
+}
+
+/**
+ * Asks for permission to download and install the theme assets, then starts the
+ * install only on an explicit Yes. Default button is No.
+ * @param {boolean} auto True for the once-per-load prompt
+ * @returns {void}
+ */
+function requestAssetsInstall_(auto) {
+    if (assetsBusy) return;
+    if (!themeAssetsSupported_()) {
+        if (!auto) {
+            fb.ShowPopupMessage('Theme assets cannot be installed because this JSplitter version does not support the required download and extraction APIs.', 'Theme Assets');
+        }
+        return;
+    }
+
+    const missing = !assetsInstalled_();
+    let answer = 0;
+    try {
+        answer = utils.MessageBox(
+            (missing ? 'Theme assets are missing.' : 'Theme assets are already installed.') +
+            '\n\nThe panel can download them from:\n\n' + ASSETS_URL +
+            '\n\nand extract them to:\n\n' + ASSETS_DIR +
+            '\n\nDownload and install them now?',
+            'Theme Assets', MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2, '', window.ID);
+    } catch (e) {
+        return;
+    }
+    if (answer !== DialogResult.Yes) return;
+    startAssetsDownload_();
+}
+
+/**
+ * Once-per-load check for missing theme assets. Never prompts when they exist or
+ * after the question was already shown this load. If the panel is hidden, the
+ * prompt waits until it becomes visible.
+ * @returns {void}
+ */
+function checkThemeAssetsOnLoad_() {
+    if (assetsPrompted) return;
+    assetsPrompted = true;
+    if (assetsBusy || assetsInstalled_()) return;
+    if (!window.IsVisible) {
+        assetsPromptPending = true;
+        return;
+    }
+    requestAssetsInstall_(true);
+}
+
 /**
  * Reads a JSON cache file that must contain an object.
  *
@@ -2743,7 +3011,7 @@ function resetFontsToDefault() {
 }
 
 function updateFontName() {
-    const f = utils.FontPicker(getNameFont());
+    const f = utils.FontPicker(getNameFont(), window.ID);
     if (f) {
         fontName = f.Name + '|' + f.Size + '|' + f.Style;
         setFontProperty('LastFM.Font.Name', fontName, 'name', true);
@@ -2751,7 +3019,7 @@ function updateFontName() {
 }
 
 function updateFontLabel() {
-    const f = utils.FontPicker(getLabelFont());
+    const f = utils.FontPicker(getLabelFont(), window.ID);
     if (f) {
         fontLabel = f.Name + '|' + f.Size + '|' + f.Style;
         setFontProperty('LastFM.Font.Label', fontLabel, 'label', true);
@@ -2759,7 +3027,7 @@ function updateFontLabel() {
 }
 
 function updateFontIcon() {
-    const f = utils.FontPicker(getIconFont());
+    const f = utils.FontPicker(getIconFont(), window.ID);
     if (f) {
         fontIcon = f.Name + '|' + f.Size + '|' + f.Style;
         setFontProperty('LastFM.Font.Icon', fontIcon, 'icon', false);
@@ -2767,7 +3035,7 @@ function updateFontIcon() {
 }
 
 function updateFontIconBold() {
-    const f = utils.FontPicker(getIconBoldFont());
+    const f = utils.FontPicker(getIconBoldFont(), window.ID);
     if (f) {
         fontIconBold = f.Name + '|' + f.Size + '|' + f.Style;
         setFontProperty('LastFM.Font.IconBold', fontIconBold, 'iconBold', false);
@@ -2775,7 +3043,7 @@ function updateFontIconBold() {
 }
 
 function updateFontDropdownIcon() {
-    const f = utils.FontPicker(getDropdownIconFont());
+    const f = utils.FontPicker(getDropdownIconFont(), window.ID);
     if (f) {
         fontDropdownIcon = f.Name + '|' + f.Size + '|' + f.Style;
         setFontProperty('LastFM.Font.DropdownIcon', fontDropdownIcon, 'dropdownIcon', false);
@@ -2783,7 +3051,7 @@ function updateFontDropdownIcon() {
 }
 
 function updateFontBody() {
-    const f = utils.FontPicker(getBodyFont());
+    const f = utils.FontPicker(getBodyFont(), window.ID);
     if (f) {
         fontBody = f.Name + '|' + f.Size + '|' + f.Style;
         setFontProperty('LastFM.Font.Body', fontBody, 'body', true);
@@ -2791,7 +3059,7 @@ function updateFontBody() {
 }
 
 function updateFontTags() {
-    const f = utils.FontPicker(getTagsFont());
+    const f = utils.FontPicker(getTagsFont(), window.ID);
     if (f) {
         fontTags = f.Name + '|' + f.Size + '|' + f.Style;
         setFontProperty('LastFM.Font.Tags', fontTags, 'tags', true);
@@ -9213,6 +9481,7 @@ function on_mouse_wheel(step) {
 // Initiates or continues the smooth scrolling animation.
 function startSmoothScrollTimer() {
     if (smoothScrollTimer) return;
+    if (deactivateOnInvisibility && !window.IsVisible) return;
 
     smoothScrollTimer = window.SetInterval(() => {
         if (!window.IsVisible) return;
@@ -9695,6 +9964,8 @@ function showSystemMenu(parentMenu, metadb, trackArtist, hasRedirect) {
     parentMenu.AppendMenuItem(debugMode ? MF_CHECKED : MF_STRING, 99, "Enable Debug Logging");
     parentMenu.AppendMenuSeparator();
     parentMenu.AppendMenuItem(artist ? MF_STRING : MF_GRAYED, 15, "Browse Cache Folder");
+    parentMenu.AppendMenuSeparator();
+    parentMenu.AppendMenuItem(MF_STRING, 10021, "Download Theme Assets...");
 
 }
 
@@ -9923,6 +10194,7 @@ function on_mouse_rbtn_up(x, y) {
             window.Repaint();
             break;
         case 15: browseArtistFolder(); break;
+        case 10021: requestAssetsInstall_(false); break;
         case 16: showGenreTags = !showGenreTags; window.SetProperty('LastFM.ShowGenreTags', showGenreTags); updateTotalHeight(); window.Repaint(); break;
         case 17: showFoundedIn = !showFoundedIn; window.SetProperty('LastFM.ShowFoundedIn', showFoundedIn); updateTotalHeight(); window.Repaint(); break;
         case 18: showYearsActive = !showYearsActive; window.SetProperty('LastFM.ShowYearsActive', showYearsActive); updateTotalHeight(); window.Repaint(); break;
@@ -9953,7 +10225,7 @@ function on_mouse_rbtn_up(x, y) {
                     saveArtistMetadataBlacklist();
                     updateArtist(artist, true);
                 } else {
-                    const confirm = utils.MessageBox("Are you sure you want to blacklist '" + artist + "'?\n\nMetadata and images for this artist will no longer be shown in this panel.", "Blacklist Artist", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                    const confirm = utils.MessageBox("Are you sure you want to blacklist '" + artist + "'?\n\nMetadata and images for this artist will no longer be shown in this panel.", "Blacklist Artist", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1, "", window.ID);
                     if (confirm === DialogResult.Yes) {
                         artistMetadataBlacklist[lowA] = true;
                         saveArtistMetadataBlacklist();
@@ -10411,6 +10683,20 @@ function on_script_unload() {
         if (entry && entry.task) { try { entry.task.Abort(); } catch (e) { /* already settled */ } }
         delete albumArtDownloads[p];
     }
+    assetsRunToken++;
+    if (assetsDownloadTask) {
+        try { assetsDownloadTask.Abort(); } catch (e) { /* already settled */ }
+        assetsDownloadTask = null;
+    }
+    if (assetsExtractTask) {
+        try { assetsExtractTask.Abort(); } catch (e) { /* already settled */ }
+        assetsExtractTask = null;
+    }
+    assetsBusy = false;
+    assetsPromptPending = false;
+    assetsPrompted = false;
+    themeAssetsRefreshPending = false;
+    cleanupAssetsTemp_();
     invalidateImageCountSnapshot();
     artistIdentityCache.clear();
     artistIdentityOrder.length = 0;
@@ -10426,6 +10712,8 @@ function on_script_unload() {
     clearPlaceholderArt();
     blurredArtistImg = null;
     flagImg = null;
+    if (themeAssetsChannel) { try { themeAssetsChannel.close(); } catch (e) {} themeAssetsChannel = null; }
+    window.Tooltip.Deactivate();
 }
 
 // Initializes shared state for every background auto-scrape entry point.
@@ -10518,6 +10806,7 @@ function stopAutoScrape() {
 
 function startGalleryCycleTimer() {
     stopGalleryCycleTimer();
+    if (deactivateOnInvisibility && !window.IsVisible) return;
     if (enableSlideshow && galleryAutoCycleInterval > 0) { // Slideshow toggle (22.0) + interval
         galleryCycleTimer = window.SetInterval(() => {
             // Skip gallery navigation if panel is hidden and deactivation is enabled
@@ -11649,9 +11938,28 @@ function runDeferredStartup() {
 // Reacts to the panel becoming visible: resume deferred startup and pending artist updates
 // immediately instead of waiting for a paint or a timer tick.
 function on_visibility_changed(is_visible) {
-    if (!is_visible) return;
+    if (!is_visible) {
+        // Stop the hidden-panel intervals instead of letting them tick and early-return.
+        if (deactivateOnInvisibility) {
+            if (smoothScrollTimer) {
+                window.ClearInterval(smoothScrollTimer);
+                smoothScrollTimer = null;
+            }
+            stopGalleryCycleTimer();
+        }
+        return;
+    }
     runDeferredStartup();
     flushPendingUpdate();
+    if (themeAssetsRefreshPending) applyThemeAssetsUpdate_();
+    if (assetsPromptPending) {
+        assetsPromptPending = false;
+        requestAssetsInstall_(true);
+    }
+    if (deactivateOnInvisibility) {
+        if (enableAutoScroll) startAutoScrollTask();
+        startGalleryCycleTimer();
+    }
     window.Repaint();
 }
 
@@ -11668,6 +11976,7 @@ window.SetTimeout(() => {
 
     startupTimeoutElapsed = true;
     runDeferredStartup();
+    checkThemeAssetsOnLoad_();
 }, 500);
 
 

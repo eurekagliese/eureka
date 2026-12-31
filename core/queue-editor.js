@@ -1,5 +1,5 @@
 'use strict';
-window.DefineScript('Queue Editor', { author: 'eurekagliese', version: '5.9', features: { drag_n_drop: true } });
+window.DefineScript('Queue Editor', { author: 'eurekagliese', version: '6.0', features: { drag_n_drop: true } });
 
 /**
  * Queue Editor for foobar2000 (Spider Monkey Panel / JSplitter)
@@ -21,6 +21,8 @@ window.DefineScript('Queue Editor', { author: 'eurekagliese', version: '5.9', fe
  * - Appearance matches DUI and CUI colors, with separate main and header fonts and a title format
  *  
  * Changelog:
+ * 6.0
+ * - Fix: the tooltip is dismissed when the panel unloads.
  * 5.9
  * - Fix: the component version check no longer accepts non-numeric version strings.
  * 5.8
@@ -2311,6 +2313,7 @@ function on_script_unload() {
     // Remove the scratch drop playlist so the user's playlist list is not polluted.
     const bufferIdx = plman.FindPlaylist(BUFFER_PLAYLIST);
     if (bufferIdx !== -1) plman.RemovePlaylist(bufferIdx);
+    try { window.Tooltip.Deactivate(); } catch (e) {}
 }
 
 initialize();
